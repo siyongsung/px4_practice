@@ -22,69 +22,58 @@ from px4_msgs.msg import (
     BatteryStatus
 )
 
-# ========================================================
-# ===== 실험 설정 (여기만 바꾸면 됨) =====
-# ========================================================
-FAN_PERCENT      = 100.0   # 팬 파워 %
-FAN_DELAY_BEFORE = 3.0    # /wind_start 후 fan_node가 팬을 켜기까지 [s]
+FAN_PERCENT      = 100.0
+FAN_DELAY_BEFORE = 3.0
 WIND_DURATION    = 20.0
-USE_WIND_PREVIEW = True   # preview ON/OFF
-USE_INTEGRAL     = True   # 적분항 ON/OFF
-YAW_SETPOINT_DEG = 0.0    # 기수 방향 [deg], 0 = wall 정면. yaw 실험: 45, 90 (|값| <= 135)
+USE_WIND_PREVIEW = True
+USE_INTEGRAL     = True
+YAW_SETPOINT_DEG = 0.0
 
-# --- preview 품질 (실험 2, 4). 기본값이면 sweep 과 완전히 동일 ---
 PREVIEW_GAIN     = 1.0
 PREVIEW_SHIFT    = 0.0
 PREVIEW_NOISE    = 0.0
 PREVIEW_LEAD     = None
-NOISE_SEED       = None   # None 이면 시각 기반 자동, 로그 헤더에 기록
+NOISE_SEED       = None
 
-# --- model mismatch (실험 3): NMPC 모델의 Cd·A 만 스케일 (실제 드론은 그대로) ---
 CD_SCALE         = 1.0
 
-# --- 가중치 / 제약 ---
-Q_INT            = 10.0   # x,y 적분 가중치
-Q_INT_Z          = 10.0   # z 적분 가중치
-INT_LIM          = 3.0    # anti-windup: x,y 적분 한계 [m*s] (sweep 최대 1.3 관측 -> 여유)
-INT_LIM_Z        = 1.0    # anti-windup: z 적분 한계 [m*s]
-ANGLE_LIM        = 45.0   # roll/pitch 제한 (deg)
-THRUST_MIN       = 0.35   # 정규화 추력 하한
-THRUST_MAX       = 0.92   # 정규화 추력 상한
-Q_POS            = 60.0   # x,y 위치 가중치 (검증값 60)
-# ========================================================
-WIND_MAX      = 16.0 * (FAN_PERCENT / 100.0)   # 100% = 16 m/s 선형 가정 (공칭값)
+Q_INT            = 10.0
+Q_INT_Z          = 10.0
+INT_LIM          = 3.0
+INT_LIM_Z        = 1.0
+ANGLE_LIM        = 45.0
+THRUST_MIN       = 0.35
+THRUST_MAX       = 0.92
+Q_POS            = 60.0
+WIND_MAX      = 16.0 * (FAN_PERCENT / 100.0)
 ANGLE_LIM_RAD = np.radians(ANGLE_LIM)
 YAW_SP_RAD    = float(np.radians(YAW_SETPOINT_DEG))
 Q_INT_EFF     = Q_INT if USE_INTEGRAL else 0.0
-Q_INT_Z_EFF   = Q_INT_Z   # z 적분항은 항상 ON (USE_INTEGRAL 은 x,y 만 제어)
-HOVER_THRUST  = 0.639     # 18회 무풍 호버 로그 평균 (범위 0.60~0.66, 배터리 상태에 따라 변동 -> iz 가 보상)
+Q_INT_Z_EFF   = Q_INT_Z
+HOVER_THRUST  = 0.639
 TAKEOFF_ALT   = 1.0
 if NOISE_SEED is None:
     NOISE_SEED = int(time.time()) % 100000
 RNG = np.random.default_rng(NOISE_SEED)
 
-# ========================================================
-# PART 1: ACADOS Solver Setup
-# ========================================================
 m   = 1.9
 g   = 9.81
 Cd  = 1.1
-A_f = 0.0755     # Cd*A_f = 0.083 m^2 (2026-09-09 바람 호버 identification, 공칭 풍속 기준)
+A_f = 0.0755
 rho = 1.225
-tau = 0.25       # 2026-09-09 step response identification
+tau = 0.25
 dt  = 0.1
 N   = 20
 CTRL_HZ = 50
 CTRL_DT = 1.0 / CTRL_HZ
 
-# 실제 PX4 정규화 추력 clip과 solver의 Newton 제약을 동일하게 맞춤
 THRUST_MIN_N = (THRUST_MIN / HOVER_THRUST) * m * g
 THRUST_MAX_N = (THRUST_MAX / HOVER_THRUST) * m * g
 
 px    = ca.MX.sym('px');    py    = ca.MX.sym('py');    pz    = ca.MX.sym('pz')
 vx    = ca.MX.sym('vx');    vy    = ca.MX.sym('vy');    vz    = ca.MX.sym('vz')
 phi   = ca.MX.sym('phi');   theta = ca.MX.sym('theta'); psi   = ca.MX.sym('psi')
-ix    = ca.MX.sym('ix');    iy    = ca.MX.sym('iy');    iz    = ca.MX.sym('iz')   # 적분 상태
+ix    = ca.MX.sym('ix');    iy    = ca.MX.sym('iy');    iz    = ca.MX.sym('iz')
 x_sym = ca.vertcat(px, py, pz, vx, vy, vz, phi, theta, psi, ix, iy, iz)
 
 T         = ca.MX.sym('T')
@@ -98,21 +87,19 @@ psi_ref = ca.MX.sym('psi_ref')
 p_sym = ca.vertcat(wx, wy, wz, psi_ref)
 
 vrel_x = vx - wx;  vrel_y = vy - wy;  vrel_z = vz - wz
-drag_coeff = 0.5 * rho * (Cd * A_f * CD_SCALE) / m   # CD_SCALE: mismatch 실험용
+drag_coeff = 0.5 * rho * (Cd * A_f * CD_SCALE) / m
 v_rel_norm = ca.sqrt(vrel_x**2 + vrel_y**2 + vrel_z**2 + 0.01)
 
 ax = -(T/m)*(ca.cos(phi)*ca.sin(theta)*ca.cos(psi) + ca.sin(phi)*ca.sin(psi)) - drag_coeff*v_rel_norm*vrel_x
 ay = -(T/m)*(ca.cos(phi)*ca.sin(theta)*ca.sin(psi) - ca.sin(phi)*ca.cos(psi)) - drag_coeff*v_rel_norm*vrel_y
 az =  (T/m)*ca.cos(phi)*ca.cos(theta) - g - drag_coeff*v_rel_norm*vrel_z
 
-# px, py 는 (현재위치 - 목표) 오차 -> ix_dot=px, iy_dot=py
-# pz 는 절대 고도 -> iz_dot = pz - TAKEOFF_ALT (고도 오차의 적분)
 f_expr = ca.vertcat(vx, vy, vz, ax, ay, az,
                     (phi_cmd - phi)/tau, (theta_cmd - theta)/tau, (psi_ref + psi_cmd_delta - psi)/tau,
                     px, py, pz - TAKEOFF_ALT)
 
 model = AcadosModel()
-model.name = f'quadrotor_nmpc_int3_cd{round(CD_SCALE*100):03d}'   # CD_SCALE 마다 새로 생성
+model.name = f'quadrotor_nmpc_int3_cd{round(CD_SCALE*100):03d}'
 model.x = x_sym
 model.u = u_sym
 model.p = p_sym
@@ -130,7 +117,6 @@ ocp.cost.Vx   = np.zeros((ny, nx));  ocp.cost.Vx[:nx, :] = np.eye(nx)
 ocp.cost.Vu   = np.zeros((ny, nu));  ocp.cost.Vu[nx:, :] = np.eye(nu)
 ocp.cost.Vx_e = np.eye(nx)
 
-#                  px     py     pz  vx vy vz  phi  theta psi  ix         iy         iz
 Q_diag = np.array([Q_POS, Q_POS, 80, 1, 1, 1,  0.1, 0.1,  0.1, Q_INT_EFF, Q_INT_EFF, Q_INT_Z_EFF])
 R_diag = np.array([0.01, 10, 10, 10])
 ocp.cost.W   = np.diag(np.concatenate([Q_diag, R_diag]))
@@ -140,7 +126,6 @@ u_hover = np.array([m*g, 0, 0, 0])
 ocp.cost.yref   = np.concatenate([np.zeros(nx), u_hover])
 ocp.cost.yref_e = np.zeros(nx)
 
-# 추력은 실제 PX4 clip과 일치, yaw offset은 0으로 고정하여 fixed-heading 유지
 ocp.constraints.lbu = np.array([THRUST_MIN_N, -ANGLE_LIM_RAD, -ANGLE_LIM_RAD, 0.0])
 ocp.constraints.ubu = np.array([THRUST_MAX_N,  ANGLE_LIM_RAD,  ANGLE_LIM_RAD, 0.0])
 ocp.constraints.idxbu = np.array([0, 1, 2, 3])
@@ -158,15 +143,12 @@ print("ACADOS solver generating...")
 solver = AcadosOcpSolver(ocp, json_file=f'acados_ocp_int3_cd{round(CD_SCALE*100):03d}.json')
 print("ACADOS solver ready")
 
-# ========================================================
-# PART 2: 바람 프로파일 (팬 물리 파라미터 — 전부 실측/설정값)
-# ========================================================
 FAN_CMD_ON    = FAN_DELAY_BEFORE
 FAN_CMD_OFF   = FAN_DELAY_BEFORE + WIND_DURATION
-FAN_DELAY_ON  = 2.4    # ON 명령 -> 반응 지연 (OFF 비행 9회 fit, 2026-09-11)
-FAN_DELAY_OFF = 0.41   # OFF 명령 -> 감속 지연 (실측)
-WIND_ACCEL    = {40.0: 3.8, 60.0: 4.9, 80.0: 4.9}.get(FAN_PERCENT, 4.6)   # OFF 비행 9회 fit
-WIND_DECEL    = 2.0    # 하강 감속 (실측 8/3.96)
+FAN_DELAY_ON  = 2.4
+FAN_DELAY_OFF = 0.41
+WIND_ACCEL    = {40.0: 3.8, 60.0: 4.9, 80.0: 4.9}.get(FAN_PERCENT, 4.6)
+WIND_DECEL    = 2.0
 
 def get_wind(t):
     rise_start = FAN_CMD_ON + FAN_DELAY_ON
@@ -178,22 +160,20 @@ def get_wind(t):
     else:
         w_at_fall = min(WIND_MAX, WIND_ACCEL * (fall_start - rise_start))
         w = max(0.0, w_at_fall - WIND_DECEL * (t - fall_start))
-    return np.array([-w, 0.0, 0.0])   # 실기: 팬이 드론을 -x 로 밈
+    return np.array([-w, 0.0, 0.0])
 
 def get_wind_preview(t_now, k):
-    """NMPC 에 공급하는 preview (stage k, 시각 t_now + k*dt). 실험 2/4 의 오차·제한 적용.
-    실제 바람(get_wind) 은 팬이 정하며 여기 설정은 NMPC 의 '믿음' 만 바꾼다."""
     if not USE_WIND_PREVIEW:
         return np.zeros(3)
     t_ahead = k * dt
     if PREVIEW_LEAD is not None and t_ahead > PREVIEW_LEAD + 1e-9:
-        t_ahead = PREVIEW_LEAD                  # lead 이후는 '마지막으로 아는 값 유지' (persistence)
+        t_ahead = PREVIEW_LEAD
     w = get_wind(t_now + t_ahead - PREVIEW_SHIFT) * PREVIEW_GAIN
     if PREVIEW_NOISE > 0.0:
         w = w + np.array([RNG.normal(0.0, PREVIEW_NOISE), 0.0, 0.0])
     return w
 
-NMPC_END = FAN_CMD_OFF + 12.0   # 팬 OFF 후 12초 (정착 관찰) 뒤 착륙
+NMPC_END = FAN_CMD_OFF + 12.0
 
 def euler_to_quat(roll, pitch, yaw):
     cr, sr = np.cos(roll/2), np.sin(roll/2)
@@ -212,9 +192,6 @@ def quat_to_euler(q):
     return roll, pitch, yaw
 
 
-# ========================================================
-# PART 3: ROS2 Node
-# ========================================================
 class NMPCController(Node):
     def __init__(self):
         super().__init__('nmpc_controller')
@@ -229,7 +206,6 @@ class NMPCController(Node):
         self.att_sub = self.create_subscription(
             VehicleAttitude, '/fmu/out/vehicle_attitude',
             self.att_callback, qos)
-        # 배터리: PX4 버전에 따라 토픽명이 다를 수 있어 둘 다 구독 (없는 토픽은 그냥 조용함)
         self.batt_sub = self.create_subscription(
             BatteryStatus, '/fmu/out/battery_status',
             self.batt_callback, qos)
@@ -268,17 +244,14 @@ class NMPCController(Node):
         self.land_sent = False
         self.nmpc_start_monotonic = None
 
-        # 적분 상태 (오차 누적)
         self.int_x = 0.0
         self.int_y = 0.0
         self.int_z = 0.0
 
-        # ===== CSV 로그 =====
         logdir = os.path.expanduser('~/nmpc_logs')
         os.makedirs(logdir, exist_ok=True)
         tag = (f"fan{FAN_PERCENT:.0f}_prev{'ON' if USE_WIND_PREVIEW else 'OFF'}"
                f"_int{'ON' if USE_INTEGRAL else 'OFF'}")
-        # 기본값이 아닌 실험 설정은 파일명에 표시 (run 번호가 조건별로 따로 세어지도록)
         if PREVIEW_GAIN != 1.0:    tag += f"_g{PREVIEW_GAIN:g}"
         if PREVIEW_SHIFT != 0.0:   tag += f"_s{PREVIEW_SHIFT:+g}"
         if PREVIEW_NOISE != 0.0:   tag += f"_n{PREVIEW_NOISE:g}"
@@ -391,7 +364,6 @@ class NMPCController(Node):
                 self.ref_x = self.pos_ned[0]
                 self.ref_y = self.pos_ned[1]
 
-                # 적분 상태 리셋 (NMPC 시작 시 0 에서 출발)
                 self.int_x = 0.0
                 self.int_y = 0.0
                 self.int_z = 0.0
@@ -438,11 +410,10 @@ class NMPCController(Node):
         z_alt = -self.pos_ned[2]
         err_z = z_alt - TAKEOFF_ALT
 
-        # 적분 누적 + anti-windup clamp (실기 루프 50Hz -> CTRL_DT 사용!)
         if USE_INTEGRAL:
             self.int_x = float(np.clip(self.int_x + err_x * CTRL_DT, -INT_LIM, INT_LIM))
             self.int_y = float(np.clip(self.int_y + err_y * CTRL_DT, -INT_LIM, INT_LIM))
-        self.int_z = float(np.clip(self.int_z + err_z * CTRL_DT, -INT_LIM_Z, INT_LIM_Z))   # z 는 항상
+        self.int_z = float(np.clip(self.int_z + err_z * CTRL_DT, -INT_LIM_Z, INT_LIM_Z))
 
         state = np.array([
             err_x,
@@ -512,9 +483,8 @@ class NMPCController(Node):
             f"{solve_ms:.3f}", status, fallback,
             f"{self.batt_v:.3f}", f"{self.batt_a:.3f}", f"{self.batt_rem:.3f}"])
         if self.counter % CTRL_HZ == 0:
-            self.log_file.flush()   # 1초마다 디스크에 기록 (노드가 죽어도 로그 보존)
+            self.log_file.flush()
 
-        # 0.1초마다 터미널 출력 (thr = clip 후 정규화 추력, T = NMPC 요구 N)
         if self.counter % int(0.1 * CTRL_HZ) == 0:
             wnt = get_wind(t)[0]
             print(f"[DEBUG] t={t:5.2f} wnt={wnt:5.1f} | x={state[0]:+.3f} y={state[1]:+.3f} z={state[2]:.3f} | "
@@ -568,5 +538,4 @@ def main():
 
 if __name__ == '__main__':
     main()
-EOF
 ```
