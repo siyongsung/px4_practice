@@ -89,29 +89,41 @@ class OffboardControl(Node):
         timer_period = 0.02  # seconds
         self.timer = self.create_timer(timer_period, self.cmdloop_callback)
         self.dt = timer_period
-        self.declare_parameter('radius', 10.0)
-        self.declare_parameter('omega', 0.5)
         self.declare_parameter('altitude', 5.0)
+        self.declare_parameter('position_x', 30.0)
         self.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
         self.arming_state = VehicleStatus.ARMING_STATE_DISARMED
         # Note: no parameter callbacks are used to prevent sudden inflight changes of radii and omega
         # which would result in large discontinuities in setpoints
         self.theta = 0.0
-        self.radius = self.get_parameter('radius').value
-        self.omega = self.get_parameter('omega').value
+        self.x = 0.0
+        self.z = 0.0
+        self.y = 0.0
+        self.start_x = 0.0
+        self.start_y = 0.0
+        self.start_z = 0.0
+        # self.x = self.get_parameter('x').value
+        # self.omega = self.get_parameter('omega').value
         self.altitude = self.get_parameter('altitude').value
+        self.position_x = self.get_parameter('position_x').value
+        self.phase = 'TAKEOFF'
         self.offboard_setpoint_counter = 0
+        self.land_counter = 0
 
     def vehicle_status_callback(self, msg):
         # TODO: handle NED->ENU transformation
-        print("NAV_STATUS: ", msg.nav_state)
-        print("  - offboard status: ", VehicleStatus.NAVIGATION_STATE_OFFBOARD)
+        # print("NAV_STATUS: ", msg.nav_state)
+        # print("  - offboard status: ", VehicleStatus.NAVIGATION_STATE_OFFBOARD)
         self.nav_state = msg.nav_state
         self.arming_state = msg.arming_state
 
     def vehicle_local_position_callback(self, msg):
         # TODO: handle NED->ENU transformation
-        print("LOCAL_POSITION: ", msg.x, msg.y, msg.z)
+        self.z = msg.z
+        self.x = msg.x
+        self.y = msg.y
+        if (self.offboard_setpoint_counter % 10 == 0):
+            print("LOCAL_POSITION: ", msg.x, msg.y, msg.z)
 
     def cmdloop_callback(self):
         # Publish offboard control modes
@@ -124,20 +136,37 @@ class OffboardControl(Node):
         if (self.offboard_setpoint_counter == 50):
             self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
             self.arm()
+            self.start_x = self.x
+            self.start_y = self.y
+            self.start_z = self.z
         self.offboard_setpoint_counter += 1 
-
-        if (self.offboard_setpoint_counter == 2000):
-            self.land()
 
         if (self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD and self.arming_state == VehicleStatus.ARMING_STATE_ARMED):
 
             trajectory_msg = TrajectorySetpoint()
-            trajectory_msg.position[0] = self.radius * np.cos(self.theta)
-            trajectory_msg.position[1] = self.radius * np.sin(self.theta)
+            trajectory_msg.position[1] = self.start_y
             trajectory_msg.position[2] = -self.altitude
-            self.publisher_trajectory.publish(trajectory_msg)
+            if self.phase == 'TAKEOFF':
+                trajectory_msg.position[0] = self.start_x
+                if (-self.altitude - 0.2 < self.z < -self.altitude + 0.2):
+                    self.phase = 'MOVE'                    
 
-            self.theta = self.theta + self.omega * self.dt
+            if self.phase == 'MOVE':
+                trajectory_msg.position[0] = self.start_x + self.position_x
+                if (self.position_x + self.start_x - 0.2 < self.x < self.position_x + self.start_x + 0.2):
+                    self.land_counter += 1
+                    if self.land_counter == 150:
+                        self.phase = 'LAND'
+                else:
+                    self.land_counter = 0
+
+            if self.phase == 'LAND':
+                self.land()
+
+            if self.phase != 'LAND':
+                self.publisher_trajectory.publish(trajectory_msg)
+            # self.theta = self.theta + self.omega * self.dt
+        
 
     def publish_vehicle_command(self, command, param1=0.0, param2=0.0):
         msg = VehicleCommand()
