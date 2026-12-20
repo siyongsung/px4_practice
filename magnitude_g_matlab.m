@@ -2,7 +2,7 @@ clear; clc; close all;
 import casadi.*
 
 %% settings
-GAIN  = 1;                % magnitude factor to run
+GAIN  = 0.5;                % magnitude factor to run
 WIND  = 12.8;                % wind speed of the fan schedule [m/s]
 T_END = 35;                  % length of the run [s]
 
@@ -56,7 +56,7 @@ x_err  = zeros(n, 1);
 pitch  = zeros(n, 1);
 thrust = zeros(n, 1);
 x  = x_ref;                                   % start at hover
-Xg = repmat(x_ref, 1, N+1);  Ug = repmat(u_h, 1, N);   % first guess for the solver
+X_start = repmat(x_ref, 1, N+1);  U_start = repmat(u_h, 1, N);   % first guess for the solver
 n_fail = 0;
 for i = 1:n
     % integral states: accumulated at each control step and clipped
@@ -70,28 +70,28 @@ for i = 1:n
 
     % solve and take the first input
     opti.set_value(X0, x);    opti.set_value(W, Wp);
-    opti.set_initial(X, Xg);  opti.set_initial(U, Ug);
+    opti.set_initial(X, X_start);  opti.set_initial(U, U_start);
     try
         sol = opti.solve();
-        Xg  = sol.value(X);  Ug = sol.value(U);
-        u   = Ug(:,1);
+        X_start = sol.value(X);  U_start = sol.value(U);
+        u       = U_start(:,1);
     catch
-        u = u_h;  n_fail = n_fail + 1;        % solver failed: hover input, as in the flight code
+        u = u_h;  n_fail = n_fail + 1;        % solver failed: hover input
     end
 
     x_err(i)  = 100*(x(1) - p_ref(1));        % [cm], positive toward the fan wall
     pitch(i)  = rad2deg(x(8));                % [deg], negative = tilted into the wind
-    thrust(i) = u(1)/(m*g)*T_h;               % normalized thrust command (Equation 2.5)
+    thrust(i) = u(1)/(m*g)*T_h;               % normalized thrust command
 
-    % vehicle: it feels the scheduled wind itself, not the preview
+    % vehicle
     w  = [-fan_wind(t(i), WIND); 0; 0];
-    xn = full(rk4(f, x, u, w, CTRL_DT));
-    x  = [xn(1:9); x(10:12)];                 % integral states are kept by the loop
+    x_next_step = full(rk4(f, x, u, w, CTRL_DT));
+    x  = [x_next_step(1:9); x(10:12)];
 end
 % peak error as in Chapter 5: largest distance from the hover point between 3 and 12 s
 e = x_err(t >= 3 & t <= 12);
-[~, ip] = max(abs(e));
-fprintf('g = %.2f: peak x error %+.1f cm, solver failures %d\n', GAIN, e(ip), n_fail);
+[~, index] = max(abs(e));
+fprintf('g = %.2f: peak x error %+.1f cm, solver failures %d\n', GAIN, e(index), n_fail);
 
 %% plot
 figure;
@@ -107,16 +107,16 @@ function f = vehicle_model(m, g, rho, CdA, tau, p_ref)
     x = MX.sym('x', 12);  u = MX.sym('u', 4);  w = MX.sym('w', 3);
     px=x(1); py=x(2); pz=x(3); vx=x(4); vy=x(5); vz=x(6); phi=x(7); th=x(8); psi=x(9);
     T=u(1); phic=u(2); thc=u(3); psic=u(4);
-    k  = 0.5*rho*CdA/m;                               % drag acceleration = -k*|vr|*vr
+    k  = 0.5*rho*CdA/m;                               
     vr = [vx; vy; vz] - w;                            % velocity relative to the air
     vn = sqrt(vr(1)^2 + vr(2)^2 + vr(3)^2 + 0.01);    % small constant keeps it smooth at zero
     ax = -(T/m)*(cos(phi)*sin(th)*cos(psi) + sin(phi)*sin(psi)) - k*vn*vr(1);
     ay = -(T/m)*(cos(phi)*sin(th)*sin(psi) - sin(phi)*cos(psi)) - k*vn*vr(2);
     az =  (T/m)*cos(phi)*cos(th) - g                            - k*vn*vr(3);
-    rhs = [vx; vy; vz; ax; ay; az; ...
+    xdot = [vx; vy; vz; ax; ay; az; ...
            (phic - phi)/tau; (thc - th)/tau; (psic - psi)/tau; ...
            px - p_ref(1); py - p_ref(2); pz - p_ref(3)];
-    f = Function('f', {x, u, w}, {rhs});
+    f = Function('f', {x, u, w}, {xdot});
 end
 
 function ws = fan_wind(t, wmax)
@@ -133,7 +133,7 @@ function ws = fan_wind(t, wmax)
 end
 
 function x1 = rk4(f, x, u, w, h)
-    % One fourth-order Runge-Kutta step of length h, with the wind held over the step.
+    % One fourth-order Runge-Kutta step of length h
     k1 = f(x,          u, w);
     k2 = f(x + h/2*k1, u, w);
     k3 = f(x + h/2*k2, u, w);
