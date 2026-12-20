@@ -2,7 +2,7 @@ clear; clc; close all;
 import casadi.*
 
 %% settings
-GAIN  = 0.5;                % magnitude factor to run
+GAIN  = 1.0;                % magnitude factor to run
 WIND  = 12.8;                % wind speed of the fan schedule [m/s]
 T_END = 35;                  % length of the run [s]
 
