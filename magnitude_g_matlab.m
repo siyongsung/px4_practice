@@ -2,7 +2,7 @@ clear; clc; close all;
 import casadi.*
 
 %% settings
-GAINS = [1.0 1.25 1.5];      % magnitude factors to run
+GAIN  = 1;                % magnitude factor to run
 WIND  = 12.8;                % wind speed of the fan schedule [m/s]
 T_END = 35;                  % length of the run [s]
 
@@ -30,7 +30,7 @@ opti = Opti();
 X  = opti.variable(12, N+1);                      % predicted states
 U  = opti.variable(4, N);                         % thrust, roll, pitch and yaw setpoints
 X0 = opti.parameter(12, 1);                       % current state
-W  = opti.parameter(3, N);                        % wind preview, one value per step
+W  = opti.parameter(3, N);                        % wind preview
 J  = 0;
 for k = 1:N
     e  = X(:,k) - x_ref;  du = U(:,k) - u_h;
@@ -49,54 +49,53 @@ opts = struct;  opts.print_time = 0;  opts.ipopt.print_level = 0;
 opts.ipopt.max_iter = 200;  opts.ipopt.acceptable_tol = 1e-4;
 opti.solver('ipopt', opts);
 
-%% run each magnitude factor
+%% run
 t = (0:CTRL_DT:T_END)';
 n = numel(t);
-x_err = zeros(n, numel(GAINS));  pitch = x_err;  thrust = x_err;
-for ig = 1:numel(GAINS)
-    gain = GAINS(ig);
-    x  = x_ref;                                   % start at hover
-    Xg = repmat(x_ref, 1, N+1);  Ug = repmat(u_h, 1, N);   % first guess for the solver
-    n_fail = 0;
-    for i = 1:n
-        % integral states: accumulated at each control step and clipped, as in the flight code
-        x(10:12) = min(max(x(10:12) + (x(1:3) - p_ref)*CTRL_DT, -INT_MAX), INT_MAX);
+x_err  = zeros(n, 1);
+pitch  = zeros(n, 1);
+thrust = zeros(n, 1);
+x  = x_ref;                                   % start at hover
+Xg = repmat(x_ref, 1, N+1);  Ug = repmat(u_h, 1, N);   % first guess for the solver
+n_fail = 0;
+for i = 1:n
+    % integral states: accumulated at each control step and clipped
+    x(10:12) = min(max(x(10:12) + (x(1:3) - p_ref)*CTRL_DT, -INT_MAX), INT_MAX);
 
-        % preview over the horizon: the scheduled wind times the magnitude factor
-        Wp = zeros(3, N);
-        for k = 1:N
-            Wp(1,k) = -gain*fan_wind(t(i) + (k-1)*dt, WIND);
-        end
-
-        % solve and take the first input
-        opti.set_value(X0, x);    opti.set_value(W, Wp);
-        opti.set_initial(X, Xg);  opti.set_initial(U, Ug);
-        try
-            sol = opti.solve();
-            Xg  = sol.value(X);  Ug = sol.value(U);
-            u   = Ug(:,1);
-        catch
-            u = u_h;  n_fail = n_fail + 1;        % solver failed: hover input, as in the flight code
-        end
-
-        x_err(i,ig)  = 100*(x(1) - p_ref(1));     % [cm], positive toward the fan wall
-        pitch(i,ig)  = rad2deg(x(8));             % [deg], negative = tilted into the wind
-        thrust(i,ig) = u(1)/(m*g)*T_h;            % normalized thrust command (Equation 2.5)
-
-        % vehicle: it feels the scheduled wind itself, not the preview
-        w  = [-fan_wind(t(i), WIND); 0; 0];
-        xn = full(rk4(f, x, u, w, CTRL_DT));
-        x  = [xn(1:9); x(10:12)];                 % integral states are kept by the loop
+    % preview over the horizon: the scheduled wind times the magnitude factor
+    Wp = zeros(3, N);
+    for k = 1:N
+        Wp(1,k) = -GAIN*fan_wind(t(i) + (k-1)*dt, WIND);
     end
-    % peak error as in Chapter 5: largest distance from the hover point between 3 and 12 s
-    e = x_err(t >= 3 & t <= 12, ig);
-    [~, ip] = max(abs(e));
-    fprintf('g = %.2f: peak x error %+.1f cm, solver failures %d\n', gain, e(ip), n_fail);
+
+    % solve and take the first input
+    opti.set_value(X0, x);    opti.set_value(W, Wp);
+    opti.set_initial(X, Xg);  opti.set_initial(U, Ug);
+    try
+        sol = opti.solve();
+        Xg  = sol.value(X);  Ug = sol.value(U);
+        u   = Ug(:,1);
+    catch
+        u = u_h;  n_fail = n_fail + 1;        % solver failed: hover input, as in the flight code
+    end
+
+    x_err(i)  = 100*(x(1) - p_ref(1));        % [cm], positive toward the fan wall
+    pitch(i)  = rad2deg(x(8));                % [deg], negative = tilted into the wind
+    thrust(i) = u(1)/(m*g)*T_h;               % normalized thrust command (Equation 2.5)
+
+    % vehicle: it feels the scheduled wind itself, not the preview
+    w  = [-fan_wind(t(i), WIND); 0; 0];
+    xn = full(rk4(f, x, u, w, CTRL_DT));
+    x  = [xn(1:9); x(10:12)];                 % integral states are kept by the loop
 end
+% peak error as in Chapter 5: largest distance from the hover point between 3 and 12 s
+e = x_err(t >= 3 & t <= 12);
+[~, ip] = max(abs(e));
+fprintf('g = %.2f: peak x error %+.1f cm, solver failures %d\n', GAIN, e(ip), n_fail);
 
 %% plot
 figure;
-subplot(3,1,1); plot(t, x_err);  grid on; ylabel('x error (cm)'); legend("g = " + GAINS, 'Location', 'best');
+subplot(3,1,1); plot(t, x_err);  grid on; ylabel('x error (cm)'); legend("g = " + GAIN, 'Location', 'best');
 subplot(3,1,2); plot(t, pitch);  grid on; ylabel('pitch (deg)');
 subplot(3,1,3); plot(t, thrust); grid on; ylabel('thrust command'); xlabel('t (s)');
 
