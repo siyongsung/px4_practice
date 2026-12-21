@@ -13,12 +13,10 @@ az = gradient(vz, t);
 phi = deg2rad(data.roll);
 th  = deg2rad(data.pitch);
 psi = deg2rad(data.yaw);
-T   = data.T_raw;
 
 calm = t >= 1 & t <= 3;
 phi = phi - mean(phi(calm));
 th  = th  - mean(th(calm));
-T   = T*(m*g/mean(T(calm)));
 
 n = numel(t);
 speed = zeros(n, 1);
@@ -27,14 +25,15 @@ direction = zeros(n, 1);
 for i = 1:n
     v = [vx(i); vy(i); vz(i)];
     a = [ax(i); ay(i); az(i)];
-    [speed(i), direction(i)] = estimate_wind(v, a, phi(i), th(i), psi(i), T(i), m, g, rho, CdA);
+    [speed(i), direction(i)] = estimate_wind(v, a, phi(i), th(i), psi(i), m, g, rho, CdA);
 end
 
 figure;
 plot(t, speed); hold on; plot(t, -data.wind_true);
 grid on; ylabel('wind speed (m/s)'); legend('estimated', 'fan schedule', 'Location', 'best');
 
-function [speed, direction] = estimate_wind(v, a, phi, th, psi, T, m, g, rho, CdA)
+function [speed, direction] = estimate_wind(v, a, phi, th, psi, m, g, rho, CdA)
+    T = m*(g + a(3))/(cos(phi)*cos(th));
     a_thrust = (T/m)*[-(cos(phi)*sin(th)*cos(psi) + sin(phi)*sin(psi));
                       -(cos(phi)*sin(th)*sin(psi) - sin(phi)*cos(psi));
                         cos(phi)*cos(th)];
